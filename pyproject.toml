@@ -20,7 +20,7 @@ classifiers = [
 ]
 dependencies = [
     "npTDMS>=1.9,<2",
-    "numpy>=1.21",
+    "numpy>=1.22",
 ]
 
 [project.optional-dependencies]

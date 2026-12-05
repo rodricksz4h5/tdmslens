@@ -110,8 +110,9 @@ def test_mcp_tools(tdms, tmp_path):
 
     async def bad():
         return await server.call_tool("tdms_read", {"path": tdms, "group": "G", "channel": "nope"})
-    err = json.loads(_text(asyncio.run(bad())))
-    assert err["ok"] is False and "No channel 'nope'" in err["error"]
+    from mcp.server.mcpserver.exceptions import ToolError
+    with pytest.raises(ToolError, match="No channel 'nope'"):
+        asyncio.run(bad())
 
 
 def _text(res):

@@ -16,16 +16,18 @@ from .core import TdmsLensError
 
 try:
     from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import ToolAnnotations
 except ImportError as exc:  # pragma: no cover - depends on the optional extra
     raise SystemExit("tdmslens-mcp needs the MCP SDK 2.x: pip install \"tdmslens[mcp]\"") from exc
 
 
 def _run(name: str, args: Dict[str, Any]) -> str:
+    """Run a tool; a request it cannot serve becomes an MCP tool error (isError) with the reason."""
     try:
         return json.dumps(tools.call(name, {k: v for k, v in args.items() if v is not None}), allow_nan=False)
     except TdmsLensError as exc:
-        return json.dumps({"ok": False, "error": str(exc)})
+        raise ToolError(str(exc)) from None
 
 
 def build() -> "MCPServer":
