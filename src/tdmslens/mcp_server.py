@@ -23,7 +23,7 @@ except ImportError as exc:  # pragma: no cover - depends on the optional extra
 
 def _run(name: str, args: Dict[str, Any]) -> str:
     try:
-        return json.dumps(tools.call(name, {k: v for k, v in args.items() if v is not None}))
+        return json.dumps(tools.call(name, {k: v for k, v in args.items() if v is not None}), allow_nan=False)
     except TdmsLensError as exc:
         return json.dumps({"ok": False, "error": str(exc)})
 

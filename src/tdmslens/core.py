@@ -152,10 +152,22 @@ def jsonable(value: Any) -> Any:
     return _text(str(value))
 
 
+def finite(obj: Any) -> Any:
+    """Replace NaN and infinities anywhere in a result with None, so it is valid JSON."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: finite(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [finite(v) for v in obj]
+    return obj
+
+
 def _properties(props: Dict[str, Any], skip: Iterable[str] = ()) -> Dict[str, Any]:
+    """Shown properties; empty-string values (NI writers add many) are left out."""
     skip = set(skip)
     out: Dict[str, Any] = {}
-    names = [n for n in props if n not in skip]
+    names = [n for n in props if n not in skip and not (isinstance(props[n], str) and props[n] == "")]
     for name in names[:MAX_PROPERTIES]:
         out[_text(str(name))] = jsonable(props[name])
     if len(names) > MAX_PROPERTIES:
@@ -372,7 +384,7 @@ def info(path: str, group: Optional[str] = None, offset: int = 0, limit: int = D
         out["incomplete_final_segment"] = True
         out["note"] = ("The last segment is shorter than its header says (the writer was interrupted); "
                        "channel lengths count only the samples present.")
-    return out
+    return finite(out)
 
 
 # --- stats -------------------------------------------------------------------------
@@ -519,11 +531,15 @@ class _Numeric:
             out["inf"] = {"positive": self.posinf, "negative": self.neginf}
         if self.n:
             var = self.m2 / self.n
+            moments = {"mean": self.mean, "std": math.sqrt(var), "rms": math.sqrt(self.mean * self.mean + var)}
             out.update({
                 "min": jsonable(self.min), "min_at": {"index": self.min_at, **timing.at(self.min_at)},
                 "max": jsonable(self.max), "max_at": {"index": self.max_at, **timing.at(self.max_at)},
-                "mean": self.mean, "std": math.sqrt(var), "rms": math.sqrt(self.mean * self.mean + var),
+                **{k: v if math.isfinite(v) else None for k, v in moments.items()},
             })
+            over = [k for k, v in moments.items() if not math.isfinite(v)]
+            if over:
+                out["note"] = f"{', '.join(over)} exceed the float64 range for these values"
         if self.best_run is not None and self.best_run[1] > 1:
             start, length, value = self.best_run
             out["longest_constant_run"] = {"value": jsonable(value), "start": start, "length": length,
@@ -705,7 +721,7 @@ def stats(path: str, group: Optional[str] = None, channels: Optional[Sequence[st
     if low is not None and high is not None and low > high:
         raise TdmsLensError("'low' is greater than 'high'")
     deadline = time.monotonic() + max(float(seconds), 1.0)
-    with _open(path) as f:
+    with _open(path) as f, np.errstate(over="ignore", invalid="ignore"):
         chosen = _select(f, group, channels)
         if not chosen:
             raise TdmsLensError("No channels to summarise")
@@ -762,7 +778,7 @@ def stats(path: str, group: Optional[str] = None, channels: Optional[Sequence[st
     if truncated:
         out["stopped_early"] = {"reason": f"time budget of {seconds:g} s used", **truncated,
                                 "hint": "narrow the window with start/stop or pick fewer channels"}
-    return out
+    return finite(out)
 
 
 # --- read --------------------------------------------------------------------------
@@ -778,7 +794,7 @@ def read(path: str, group: str, channel: str, start: Optional[int] = None, stop:
     if mode not in ("minmax", "decimate"):
         raise TdmsLensError("'mode' must be 'minmax' or 'decimate'")
     max_points = min(max(int(max_points), 2), MAX_POINTS)
-    with _open(path) as f:
+    with _open(path) as f, np.errstate(over="ignore", invalid="ignore"):
         ch = _find_channel(f, group, channel)
         length = len(ch)
         s, e = _window(length, start, stop)
@@ -838,7 +854,7 @@ def read(path: str, group: str, channel: str, start: Optional[int] = None, stop:
             out.update({"reduced": "minmax", "bucket": bucket, "indices": idx, "values": jsonable(vals)})
         if timing.increment is not None and out.get("indices"):
             out["time_s"] = [timing.offset + i * timing.increment for i in out["indices"]]
-    return out
+    return finite(out)
 
 
 def _read_range(ch, start: int, count: int) -> np.ndarray:
@@ -937,7 +953,7 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
     if rows_wanted > written:
         result["truncated"] = {"rows_in_window": rows_wanted,
                                "reason": stopped or f"max_rows is {max_rows}"}
-    return result
+    return finite(result)
 
 
 def _cell(v: Any) -> str:

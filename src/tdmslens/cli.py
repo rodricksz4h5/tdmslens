@@ -58,7 +58,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     except TdmsLensError as exc:
         print(f"tdmslens: {exc}", file=sys.stderr)
         return 2
-    json.dump(result, sys.stdout, indent=2)
+    json.dump(result, sys.stdout, indent=2, allow_nan=False)
     sys.stdout.write("\n")
     return 0
 

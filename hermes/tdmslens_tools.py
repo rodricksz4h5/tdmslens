@@ -45,7 +45,7 @@ def handler(name: str) -> Callable[..., str]:
     def run(args: dict, **kwargs: Any) -> str:
         try:
             return json.dumps(call(name, args if isinstance(args, dict) else {},
-                                   check_read=_check_read, check_write=_check_write))
+                                   check_read=_check_read, check_write=_check_write), allow_nan=False)
         except TdmsLensError as exc:
             return json.dumps({"ok": False, "error": str(exc)})
         except Exception as exc:  # the tool contract is a JSON string, never a raise

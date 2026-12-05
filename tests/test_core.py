@@ -156,7 +156,8 @@ def test_numeric_stats_match_numpy(write_tdms, small_blocks, block, seed):
     for e in listed:
         seg = x[e["start"]:e["start"] + e["length"]]
         dist = np.maximum(-2 - seg, seg - 2)
-        assert e["peak"] == seg[np.argmax(dist)]
+        peak = seg[np.argmax(dist)]
+        assert e["peak"] == (peak if np.isfinite(peak) else None)
 
 
 def test_integer_stats_exact(write_tdms, small_blocks):
@@ -359,3 +360,21 @@ def test_export_failure_leaves_nothing(write_tdms, tmp_path, monkeypatch):
     with pytest.raises(TdmsLensError, match="disk on fire"):
         core.export_csv(path, str(out), "G")
     assert os.listdir(tmp_path) == ["t.tdms"]
+
+
+def test_huge_values_give_valid_json(write_tdms):
+    # NI writers accept any double; the variance of +-1e300 does not fit in a float64
+    path = write_tdms([[ChannelObject("G", "x", np.array([1e300, -1e300, 0.0]), {"p": float("nan")})]])
+    r = core.stats(path)["channels"][0]
+    json.dumps(r, allow_nan=False)
+    assert (r["min"], r["max"]) == (-1e300, 1e300)
+    assert r["std"] is None and r["rms"] is None
+    assert r["note"] == "std, rms exceed the float64 range for these values"
+    json.dumps(core.info(path), allow_nan=False)
+
+
+def test_empty_string_properties_left_out(write_tdms):
+    path = write_tdms([[ChannelObject("G", "x", np.arange(2.0), {"description": "", "unit_string": "",
+                                                                 "kept": "yes"})]])
+    c = core.info(path)["channels"][0]
+    assert c["properties"] == {"kept": "yes"} and "unit" not in c
