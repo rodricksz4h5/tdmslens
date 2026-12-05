@@ -55,6 +55,15 @@ Python 3.10 or newer. Dependencies: [npTDMS](https://github.com/adamreeve/npTDMS
 claude mcp add tdmslens -- uvx tdmslens-mcp
 ```
 
+The first `uvx` launch downloads the server and its dependencies, which can take longer
+than a client's startup timeout (30 seconds in Claude Code). If the server does not connect
+the first time, start it again, or install it once so it starts at once:
+
+```console
+uv tool install tdmslens-mcp
+claude mcp add tdmslens -- tdmslens-mcp
+```
+
 Or in a client's JSON configuration:
 
 ```json
