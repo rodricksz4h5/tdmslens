@@ -196,6 +196,14 @@ def _kind(dtype: Optional[np.dtype]) -> str:
     return "string" if dtype.kind in "OUS" else "other"
 
 
+TDMS_EPOCH = np.datetime64("1904-01-01T00:00:00", "us")
+
+
+def _tidy(x: float) -> float:
+    """Drop binary noise from a derived time or rate (1/50 kHz is not exact in binary)."""
+    return float(f"{x:.12g}") if math.isfinite(x) else x
+
+
 class Timing:
     """Sample timing of a waveform channel, or of no channel (``increment`` None)."""
 
@@ -218,15 +226,20 @@ class Timing:
         if start is not None:
             try:
                 start = np.datetime64(start, "us")
-                self.start = None if np.isnat(start) else start
             except (TypeError, ValueError):
-                pass
+                start = None
+            # LabVIEW writes the TDMS epoch itself for a waveform with relative time only
+            if start is not None and not np.isnat(start) and start != TDMS_EPOCH:
+                self.start = start
+
+    def seconds(self, index: int) -> float:
+        return _tidy(self.offset + index * self.increment)
 
     def at(self, index: int) -> Dict[str, Any]:
         if self.increment is None:
             return {}
         rel = self.offset + index * self.increment
-        out: Dict[str, Any] = {"time_s": rel}
+        out: Dict[str, Any] = {"time_s": _tidy(rel)}
         if self.start is not None:
             out["time"] = _iso(self.start + np.timedelta64(int(round(rel * 1e6)), "us"))
         return out
@@ -236,9 +249,9 @@ class Timing:
             return None
         out: Dict[str, Any] = {
             "increment_s": self.increment,
-            "sample_rate_hz": 1.0 / self.increment,
+            "sample_rate_hz": _tidy(1.0 / self.increment),
             "start_offset_s": self.offset,
-            "duration_s": length * self.increment,
+            "duration_s": _tidy(length * self.increment),
         }
         if self.start is not None:
             out["start_time"] = _iso(self.start)
@@ -853,7 +866,7 @@ def read(path: str, group: str, channel: str, start: Optional[int] = None, stop:
                 pos += data.size
             out.update({"reduced": "minmax", "bucket": bucket, "indices": idx, "values": jsonable(vals)})
         if timing.increment is not None and out.get("indices"):
-            out["time_s"] = [timing.offset + i * timing.increment for i in out["indices"]]
+            out["time_s"] = [timing.seconds(i) for i in out["indices"]]
     return finite(out)
 
 
@@ -931,7 +944,7 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
                         i = a + r * step
                         row: List[Any] = [i]
                         if shared:
-                            row.append(repr(shared.offset + i * shared.increment))
+                            row.append(repr(shared.seconds(i)))
                         for col in cols:
                             row.append(_cell(col[r]) if col is not None and r < col.size else "")
                         w.writerow(row)
