@@ -1,5 +1,5 @@
 name: tdmslens
-version: 0.1.0
+version: 0.1.1
 author: rodricksz4h5
 description: >-
   Inspect NI TDMS measurement files (LabVIEW, DAQmx, VeriStand, FlexLogger) on the local
@@ -17,7 +17,7 @@ description: >-
 requires_hermes: ">=0.22.0"
 license: MIT
 python_dependencies:
-  - "tdmslens>=0.1.0,<0.2"
+  - "tdmslens>=0.1.1,<0.2"
 provides_tools:
   - tdms_info
   - tdms_stats

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tdmslens"
-version = "0.1.0"
+version = "0.1.1"
 description = "Inspect NI TDMS measurement files (LabVIEW, DAQmx) from the command line or any AI agent over MCP"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -32,7 +32,6 @@ Homepage = "https://github.com/rodricksz4h5/tdmslens"
 
 [project.scripts]
 tdmslens = "tdmslens.cli:main"
-tdmslens-mcp = "tdmslens.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

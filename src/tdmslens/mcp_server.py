@@ -1,6 +1,6 @@
 """MCP server exposing the tdmslens tools over stdio.
 
-Run ``tdmslens-mcp`` (or ``uvx --from "tdmslens[mcp]" tdmslens-mcp``) from any MCP
+Run ``uvx tdmslens-mcp`` (or ``python -m tdmslens.mcp_server`` with ``tdmslens[mcp]``) from any MCP
 client: Claude Code, Claude Desktop, Cursor, VS Code, Codex, Hermes and others.
 """
 
@@ -19,7 +19,7 @@ try:
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import ToolAnnotations
 except ImportError as exc:  # pragma: no cover - depends on the optional extra
-    raise SystemExit("tdmslens-mcp needs the MCP SDK 2.x: pip install \"tdmslens[mcp]\"") from exc
+    raise SystemExit("tdmslens-mcp needs the MCP SDK 2.x: pip install tdmslens-mcp") from exc
 
 
 def _run(name: str, args: Dict[str, Any]) -> str:

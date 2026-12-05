@@ -43,7 +43,7 @@ treated as "no absolute time".
 
 ```console
 pip install tdmslens            # CLI and Python API
-pip install "tdmslens[mcp]"     # plus the MCP server
+pip install tdmslens-mcp        # plus the MCP server (the tdmslens-mcp command)
 ```
 
 Python 3.10 or newer. Dependencies: [npTDMS](https://github.com/adamreeve/npTDMS)
@@ -52,13 +52,13 @@ Python 3.10 or newer. Dependencies: [npTDMS](https://github.com/adamreeve/npTDMS
 ### Claude Code, Cursor and other MCP clients
 
 ```console
-claude mcp add tdmslens -- uvx --from "tdmslens[mcp]" tdmslens-mcp
+claude mcp add tdmslens -- uvx tdmslens-mcp
 ```
 
 Or in a client's JSON configuration:
 
 ```json
-{"mcpServers": {"tdmslens": {"command": "uvx", "args": ["--from", "tdmslens[mcp]", "tdmslens-mcp"]}}}
+{"mcpServers": {"tdmslens": {"command": "uvx", "args": ["tdmslens-mcp"]}}}
 ```
 
 The three reading tools are marked read-only; `tdms_export` is marked as writing.
@@ -117,6 +117,12 @@ file permissions.
   matches.
 - The MCP server is tested over stdio with the MCP client SDK, and the Hermes plugin passes
   `hermes plugins validate`.
+
+The server is listed in the [MCP Registry](https://registry.modelcontextprotocol.io) as
+`io.github.rodricksz4h5/tdmslens`; `tdmslens-mcp` is a small package that installs
+`tdmslens[mcp]` and provides the command.
+
+<!-- mcp-name: io.github.rodricksz4h5/tdmslens -->
 
 ## License
 

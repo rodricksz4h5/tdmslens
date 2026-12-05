@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.rodricksz4h5/tdmslens",
+  "title": "tdmslens",
+  "description": "Inspect NI TDMS measurement files (LabVIEW, DAQmx): layout, exact statistics, samples, CSV export",
+  "repository": {
+    "url": "https://github.com/rodricksz4h5/tdmslens",
+    "source": "github"
+  },
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "tdmslens-mcp",
+      "version": "0.1.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
