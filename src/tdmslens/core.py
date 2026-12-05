@@ -31,17 +31,24 @@ MAX_PROPERTIES = 60            # properties shown per object
 MAX_TEXT = 300                 # characters shown per property or string value
 INFO_PROPERTY_CHARS = 200_000  # property text one info call returns; the rest is counted, not shown
 MAX_POINTS = 5000              # values returned by one read
+MIN_POINTS = 3                 # a min/max bucket can give three values (lowest, highest, NaN)
 DEFAULT_POINTS = 500
 MAX_STATS_CHANNELS = 200
+MAX_EXPORT_CHANNELS = 200
+MAX_EXPORT_CELLS = 200_000_000  # rows x data columns one export writes
+MAX_RESULT_CHARS = 2_000_000   # a result larger than this as JSON is refused
 MAX_EVENTS = 20                # gaps or excursions listed per channel
 STATS_SECONDS = 120.0          # budget for one stats call
+READ_SECONDS = 120.0           # budget for one read call
 EXPORT_SECONDS = 600.0         # budget for one export call
 DEFAULT_EXPORT_ROWS = 1_000_000
 MAX_EXPORT_ROWS = 50_000_000
 READ_BLOCK = 1 << 20           # samples read from disk at a time
 GAP_FACTOR = 1.5               # an interval this many times the nominal one is a gap
 NOMINAL_SAMPLE = 10_000        # intervals used to estimate the nominal interval
-EXPORT_SUFFIXES = (".csv", ".tsv", ".txt")
+EXPORT_SUFFIXES = (".csv", ".tsv")
+UNC_HOSTS_ENV = "TDMSLENS_UNC_HOSTS"  # servers whose network paths may be opened, comma-separated
+TDMS_LEAD_IN = b"TDSm"         # every TDMS file starts with this
 
 
 class TdmsLensError(ValueError):
@@ -60,6 +67,31 @@ def _finite_number(v: Any) -> bool:
 # --- Paths -------------------------------------------------------------------------
 _REFUSED_ROOTS = ("/proc", "/dev", "/sys")
 _NT_NAMESPACE = re.compile(r"^(?:[\\/]{2}[.?][\\/]|\\\?\?\\)")
+_UNC = re.compile(r"^[\\/]{2}([^\\/]*)")
+
+# True lets every network path through; the command line sets it, since a person typed the path.
+allow_all_unc = False
+
+
+def _unc_refusal(path: str) -> Optional[str]:
+    """Why a Windows network path may not be opened, or None.
+
+    Opening a path on a network server makes Windows sign in to that server with the
+    user's credentials, so a path that came from a prompt could hand them to anyone.
+    Servers listed in TDMSLENS_UNC_HOSTS are allowed; mapped drive letters are local paths.
+    """
+    if os.name != "nt" or allow_all_unc:
+        return None
+    m = _UNC.match(path)
+    if not m:
+        return None
+    host = m.group(1).lower()
+    allowed = {h.strip().lower() for h in os.environ.get(UNC_HOSTS_ENV, "").split(",") if h.strip()}
+    if host and host in allowed:
+        return None
+    return (f"Refusing network path {_text(path)}: server {_text(host)!r} is not listed in "
+            f"{UNC_HOSTS_ENV}. To allow it, set {UNC_HOSTS_ENV}={_text(host)} where this tool runs, "
+            "or use a mapped drive letter.")
 
 
 def admit_input(raw: Any, name: str = "path") -> str:
@@ -68,11 +100,11 @@ def admit_input(raw: Any, name: str = "path") -> str:
     try:
         st = os.stat(path)
     except FileNotFoundError:
-        raise TdmsLensError(f"File not found: {path}") from None
+        raise TdmsLensError(f"File not found: {_text(path)}") from None
     except OSError as exc:
-        raise TdmsLensError(f"Cannot access {path}: {exc.strerror or exc}") from None
+        raise TdmsLensError(f"Cannot access {_text(path)}: {exc.strerror or exc}") from None
     if not stat.S_ISREG(st.st_mode):
-        raise TdmsLensError(f"{name}: {path} is not a regular file")
+        raise TdmsLensError(f"{name}: {_text(path)} is not a regular file")
     return path
 
 
@@ -80,17 +112,17 @@ def admit_output(raw: Any, source: str, overwrite: bool, name: str = "out") -> s
     """Return the absolute path a CSV export may be written to, or raise TdmsLensError."""
     path = _clean_path(raw, name)
     if not path.lower().endswith(EXPORT_SUFFIXES):
-        raise TdmsLensError(f"{name} must end in {', '.join(EXPORT_SUFFIXES)}: {path}")
+        raise TdmsLensError(f"{name} must end in {' or '.join(EXPORT_SUFFIXES)}: {_text(path)}")
     parent = os.path.dirname(path)
     if not os.path.isdir(parent):
-        raise TdmsLensError(f"Directory not found: {parent}")
+        raise TdmsLensError(f"Directory not found: {_text(parent)}")
     if os.path.lexists(path):
         if os.path.islink(path) or not os.path.isfile(path):
-            raise TdmsLensError(f"{path} exists and is not a regular file")
+            raise TdmsLensError(f"{_text(path)} exists and is not a regular file")
         if _same_file(path, source):
             raise TdmsLensError(f"{name} is the TDMS file being read")
         if not overwrite:
-            raise TdmsLensError(f"{path} exists; pass overwrite=true to replace it")
+            raise TdmsLensError(f"{_text(path)} exists; pass overwrite=true to replace it")
     return path
 
 
@@ -101,16 +133,27 @@ def _clean_path(raw: Any, name: str) -> str:
     if "\x00" in path:
         raise TdmsLensError(f"'{name}' contains a NUL character")
     if os.name == "nt" and _NT_NAMESPACE.match(path):
-        raise TdmsLensError(f"Refusing {path}: device and namespace paths are not files")
-    path = os.path.abspath(path)
+        raise TdmsLensError(f"Refusing {_text(path)}: device and namespace paths are not files")
+    path = os.path.abspath(path)  # a relative path inside a network folder becomes a network path here
+    refusal = _unc_refusal(path)
+    if refusal:
+        raise TdmsLensError(refusal)
     candidates = [path]
     try:
         candidates.append(os.path.realpath(path))
     except (OSError, ValueError):
         pass
     if any(c == r or c.startswith(r + "/") for c in candidates for r in _REFUSED_ROOTS):
-        raise TdmsLensError(f"Refusing {path}: device and process paths are not files")
+        raise TdmsLensError(f"Refusing {_text(path)}: device and process paths are not files")
+    refusal = next((r for r in map(_unc_refusal, candidates[1:]) if r), None)
+    if refusal:  # a link that leads to a network share
+        raise TdmsLensError(refusal)
     return path
+
+
+def clean_path(raw: Any, name: str = "path") -> str:
+    """The absolute path for ``raw`` after the path rules, without opening or stat-ing it."""
+    return _clean_path(raw, name)
 
 
 def _same_file(a: str, b: str) -> bool:
@@ -288,8 +331,8 @@ def _channel_summary(channel) -> Dict[str, Any]:
     dtype = _channel_dtype(channel)
     data_type = getattr(channel, "data_type", None)
     out: Dict[str, Any] = {
-        "group": channel.group_name,
-        "channel": channel.name,
+        "group": _label(channel.group_name),
+        "channel": _label(channel.name),
         "kind": _kind(dtype),
         "tdms_type": getattr(data_type, "__name__", None),
         "length": length,
@@ -309,40 +352,79 @@ def _channel_summary(channel) -> Dict[str, Any]:
 
 
 # --- Opening -----------------------------------------------------------------------
+def _check_lead_in(path: str) -> None:
+    """Refuse a file that does not start like a TDMS file (an empty file is an empty TDMS file).
+
+    npTDMS would read a few bytes of anything as an empty file, and its error for other
+    files quotes their first bytes; neither should reach the caller.
+    """
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(len(TDMS_LEAD_IN))
+    except OSError as exc:
+        raise TdmsLensError(f"Cannot read {_text(path)}: {exc.strerror or exc}") from None
+    if head and head != TDMS_LEAD_IN:
+        raise TdmsLensError(f"{_text(path)} is not a TDMS file (it does not start with the TDMS header)")
+
+
 def _read_metadata(path: str) -> TdmsFile:
+    _check_lead_in(path)
     try:
         return TdmsFile.read_metadata(path)
     except Exception as exc:
-        raise TdmsLensError(f"{path} is not a readable TDMS file: {_reason(exc)}") from None
+        raise TdmsLensError(f"{_text(path)} is not a readable TDMS file: {_reason(exc)}") from None
 
 
 def _open(path: str) -> TdmsFile:
+    _check_lead_in(path)
     try:
         return TdmsFile.open(path)
     except Exception as exc:
-        raise TdmsLensError(f"{path} is not a readable TDMS file: {_reason(exc)}") from None
+        raise TdmsLensError(f"{_text(path)} is not a readable TDMS file: {_reason(exc)}") from None
+
+
+_BYTES_LITERAL = re.compile(r"""b(?:'[^'\n]*'|"[^"\n]*")""")
 
 
 def _reason(exc: BaseException) -> str:
+    """A library error for the caller, without the file bytes some messages quote."""
     text = str(exc).strip() or type(exc).__name__
-    return _text(text)
+    return _text(_BYTES_LITERAL.sub("<bytes>", text))
+
+
+def _label(name: Any) -> str:
+    """A group or channel name as shown in results and messages: names can be any length."""
+    return _text(str(name))
 
 
 def _find_channel(f: TdmsFile, group: Any, channel: Any):
     if not isinstance(group, str) or not isinstance(channel, str):
         raise TdmsLensError("'group' and 'channel' must be strings")
+    return _channel_index(f, group)[1](channel)
+
+
+def _channel_index(f: TdmsFile, group: Any):
+    """The group's channels by name, and a lookup that raises TdmsLensError for a missing name."""
+    if not isinstance(group, str):
+        raise TdmsLensError("'group' must be a string")
     groups = {g.name: g for g in f.groups()}
     if group not in groups:
-        raise TdmsLensError(f"No group {group!r}; groups: {_names(groups)}")
+        raise TdmsLensError(f"No group {_label(group)!r}; groups: {_names(groups)}")
     chans = {c.name: c for c in groups[group].channels()}
-    if channel not in chans:
-        raise TdmsLensError(f"No channel {channel!r} in group {group!r}; channels: {_names(chans)}")
-    return chans[channel]
+
+    def lookup(channel: Any):
+        if not isinstance(channel, str):
+            raise TdmsLensError("channel names must be strings")
+        if channel not in chans:
+            raise TdmsLensError(f"No channel {_label(channel)!r} in group {_label(group)!r}; "
+                                f"channels: {_names(chans)}")
+        return chans[channel]
+    return chans, lookup
 
 
 def _names(items: Dict[str, Any], limit: int = 30) -> str:
     names = list(items)
-    shown = ", ".join(repr(n) for n in names[:limit])
+    shown = ", ".join(repr(_label(n)) for n in names[:limit])
     return shown + (f" and {len(names) - limit} more" if len(names) > limit else "") if names else "(none)"
 
 
@@ -351,18 +433,14 @@ def _select(f: TdmsFile, group: Optional[str], channels: Optional[Sequence[str]]
         if channels:
             raise TdmsLensError("'channels' needs 'group'")
         return [c for g in f.groups() for c in g.channels()]
+    chans, lookup = _channel_index(f, group)
     if channels:
-        return [_find_channel(f, group, c) for c in dict.fromkeys(channels)]
-    _find_channel_group(f, group)
-    return list(f[group].channels())
+        return [lookup(c) for c in dict.fromkeys(channels)]
+    return list(chans.values())
 
 
 def _find_channel_group(f: TdmsFile, group: Any) -> None:
-    if not isinstance(group, str):
-        raise TdmsLensError("'group' must be a string")
-    names = {g.name: g for g in f.groups()}
-    if group not in names:
-        raise TdmsLensError(f"No group {group!r}; groups: {_names(names)}")
+    _channel_index(f, group)
 
 
 def _window(length: int, start: Optional[int], stop: Optional[int]) -> Tuple[int, int]:
@@ -398,7 +476,7 @@ def info(path: str, group: Optional[str] = None, offset: int = 0, limit: int = D
         "properties": _properties(dict(f.properties)),
         "group_count": len(groups),
         "channel_count": total,
-        "groups": [{"group": g.name, "channel_count": len(g.channels()),
+        "groups": [{"group": _label(g.name), "channel_count": len(g.channels()),
                     **({"properties": _properties(dict(g.properties))} if g.properties else {})}
                    for g in groups[:MAX_PAGE]],
         "channels": [_channel_summary(c) for c in page],
@@ -797,13 +875,13 @@ def stats(path: str, group: Optional[str] = None, channels: Optional[Sequence[st
             pos = s
             while pos < e:
                 if time.monotonic() > deadline:
-                    truncated = {"channel": ch.name, "group": ch.group_name, "at_index": pos}
+                    truncated = {"channel": _label(ch.name), "group": _label(ch.group_name), "at_index": pos}
                     break
                 n = min(READ_BLOCK, e - pos)
                 try:
                     data = np.asarray(ch.read_data(pos, n))
                 except Exception as exc:
-                    raise TdmsLensError(f"Reading {ch.group_name}/{ch.name} at sample {pos} failed: "
+                    raise TdmsLensError(f"Reading {_label(ch.group_name)}/{_label(ch.name)} at sample {pos} failed: "
                                         f"{_reason(exc)}") from None
                 if data.size == 0:
                     break
@@ -814,7 +892,7 @@ def stats(path: str, group: Optional[str] = None, channels: Optional[Sequence[st
         results = []
         for ch, s, e, acc, kind in jobs:
             timing = Timing(dict(ch.properties))
-            entry: Dict[str, Any] = {"group": ch.group_name, "channel": ch.name, "kind": kind,
+            entry: Dict[str, Any] = {"group": _label(ch.group_name), "channel": _label(ch.name), "kind": kind,
                                      "window": {"start": s, "stop": e}}
             unit = ch.properties.get("unit_string")
             if unit:
@@ -835,7 +913,7 @@ def stats(path: str, group: Optional[str] = None, channels: Optional[Sequence[st
 
 # --- read --------------------------------------------------------------------------
 def read(path: str, group: str, channel: str, start: Optional[int] = None, stop: Optional[int] = None,
-         max_points: int = DEFAULT_POINTS, mode: str = "minmax") -> Dict[str, Any]:
+         max_points: int = DEFAULT_POINTS, mode: str = "minmax", seconds: float = READ_SECONDS) -> Dict[str, Any]:
     """Samples of one channel in [start, stop), at most ``max_points`` values.
 
     When the window holds more samples than that: ``minmax`` returns the lowest and
@@ -845,7 +923,8 @@ def read(path: str, group: str, channel: str, start: Optional[int] = None, stop:
     path = admit_input(path)
     if mode not in ("minmax", "decimate"):
         raise TdmsLensError("'mode' must be 'minmax' or 'decimate'")
-    max_points = min(max(int(max_points), 2), MAX_POINTS)
+    max_points = min(max(int(max_points), MIN_POINTS), MAX_POINTS)
+    deadline = time.monotonic() + max(float(seconds), 1.0)
     with _open(path) as f, np.errstate(over="ignore", invalid="ignore"):
         ch = _find_channel(f, group, channel)
         length = len(ch)
@@ -853,13 +932,14 @@ def read(path: str, group: str, channel: str, start: Optional[int] = None, stop:
         n = e - s
         timing = Timing(dict(ch.properties))
         kind = _kind(_channel_dtype(ch))
-        out: Dict[str, Any] = {"path": path, "group": group, "channel": channel, "kind": kind,
+        out: Dict[str, Any] = {"path": path, "group": _label(group), "channel": _label(channel), "kind": kind,
                                "length": length, "window": {"start": s, "stop": e}}
         unit = ch.properties.get("unit_string")
         if unit:
             out["unit"] = jsonable(unit)
         if timing.increment is not None:
             out["waveform"] = timing.describe(length)
+        stopped: Optional[int] = None
         if n <= max_points:
             data = _read_range(ch, s, n)
             out.update({"reduced": False, "values": jsonable(data),
@@ -867,49 +947,116 @@ def read(path: str, group: str, channel: str, start: Optional[int] = None, stop:
         elif mode == "decimate" or kind not in ("integer", "float"):
             step = math.ceil(n / max_points)
             idx, vals = [], []
-            block = max(step, (READ_BLOCK // step) * step)
-            pos = s
-            while pos < e:
-                data = _read_range(ch, pos, min(block, e - pos))
-                if data.size == 0:
-                    break
-                picked = data[::step]
-                idx.extend(range(pos, pos + data.size, step))
-                vals.extend(picked.tolist() if picked.dtype.kind not in "Mc" else list(picked))
-                pos += data.size
+            if step > READ_BLOCK:  # read only the samples kept
+                for i in range(s, e, step):
+                    if time.monotonic() > deadline:
+                        stopped = i
+                        break
+                    data = _read_range(ch, i, 1)
+                    if data.size == 0:
+                        break
+                    idx.append(i)
+                    vals.extend(data.tolist() if data.dtype.kind not in "Mc" else list(data))
+            else:
+                block = (READ_BLOCK // step) * step
+                pos = s
+                while pos < e:
+                    if time.monotonic() > deadline:
+                        stopped = pos
+                        break
+                    data = _read_range(ch, pos, min(block, e - pos))
+                    if data.size == 0:
+                        break
+                    picked = data[::step]
+                    idx.extend(range(pos, pos + data.size, step))
+                    vals.extend(picked.tolist() if picked.dtype.kind not in "Mc" else list(picked))
+                    pos += data.size
             out.update({"reduced": "decimate", "step": step, "indices": idx, "values": jsonable(vals)})
             if mode == "minmax":
                 out["note"] = f"{kind} data cannot be min/max reduced; decimated instead"
         else:
             # up to three points per bucket: its lowest, its highest and, if it has one, a NaN (null)
             per = 2 if kind == "integer" else 3
-            bucket = math.ceil(n / (max_points // per))
+            bucket = math.ceil(n / max(1, max_points // per))
+            block = (READ_BLOCK // bucket) * bucket if bucket <= READ_BLOCK else READ_BLOCK
             idx, vals = [], []
+            current: Optional[_Bucket] = None
+            bucket_end = s
             pos = s
-            block = max(bucket, (READ_BLOCK // bucket) * bucket)
             while pos < e:
+                if time.monotonic() > deadline:
+                    stopped = pos
+                    break
                 data = _read_range(ch, pos, min(block, e - pos))
                 if data.size == 0:
                     break
-                for b0 in range(0, data.size, bucket):
-                    raw = data[b0:b0 + bucket]
-                    if raw.dtype.kind in "iu":
-                        picks = {int(np.argmin(raw)), int(np.argmax(raw))}
-                    else:
-                        seg = raw.astype(np.float64)
-                        bad = np.isnan(seg)
-                        picks = {int(np.argmax(bad))} if bad.any() else set()
-                        if not bad.all():
-                            picks |= {int(np.argmin(np.where(bad, np.inf, seg))),
-                                      int(np.argmax(np.where(bad, -np.inf, seg)))}
-                    for i in sorted(picks):
-                        idx.append(pos + b0 + i)
-                        vals.append(raw[i])
+                off = 0
+                while off < data.size:
+                    if pos + off >= bucket_end:
+                        if current:
+                            current.emit(idx, vals)
+                        current = _Bucket()
+                        bucket_end = min(bucket_end + bucket, e)
+                    take = min(data.size - off, bucket_end - (pos + off))
+                    current.add(data[off:off + take], pos + off)
+                    off += take
                 pos += data.size
+            if current:
+                current.emit(idx, vals)
             out.update({"reduced": "minmax", "bucket": bucket, "indices": idx, "values": jsonable(vals)})
+        if stopped is not None:
+            out["stopped_early"] = {"reason": f"time budget of {seconds:g} s used", "at_index": stopped,
+                                    "hint": "narrow the window with start/stop"}
         if timing.increment is not None and out.get("indices"):
             out["time_s"] = [timing.seconds(i) for i in out["indices"]]
     return finite(out)
+
+
+class _Bucket:
+    """The lowest and highest sample of one min/max bucket and its first NaN, fed in pieces."""
+
+    def __init__(self) -> None:
+        self.low: Optional[Tuple[Any, int, Any]] = None   # (compare value, index, raw value)
+        self.high: Optional[Tuple[Any, int, Any]] = None
+        self.nan: Optional[Tuple[int, Any]] = None
+
+    def add(self, raw: np.ndarray, base: int) -> None:
+        if raw.size == 0:
+            return
+        if raw.dtype.kind in "iu":  # compared as integers: int64 extremes stay exact
+            seg, ok = raw, None
+        else:
+            seg = raw.astype(np.float64)
+            bad = np.isnan(seg)
+            if bad.any():
+                if self.nan is None:
+                    i = int(np.argmax(bad))
+                    self.nan = (base + i, raw[i])
+                if bad.all():
+                    return
+                ok = ~bad
+            else:
+                ok = None
+        if ok is None:
+            lo, hi = int(np.argmin(seg)), int(np.argmax(seg))
+        else:  # among the non-NaN samples only, so an all-infinite rest cannot pick a NaN
+            where = np.flatnonzero(ok)
+            lo, hi = int(where[np.argmin(seg[where])]), int(where[np.argmax(seg[where])])
+        if self.low is None or seg[lo] < self.low[0]:  # strict: the first of equal values stays
+            self.low = (seg[lo], base + lo, raw[lo])
+        if self.high is None or seg[hi] > self.high[0]:
+            self.high = (seg[hi], base + hi, raw[hi])
+
+    def emit(self, idx: List[int], vals: List[Any]) -> None:
+        picks = {}
+        for item in (self.low, self.high):
+            if item is not None:
+                picks[item[1]] = item[2]
+        if self.nan is not None:
+            picks[self.nan[0]] = self.nan[1]
+        for i in sorted(picks):
+            idx.append(i)
+            vals.append(picks[i])
 
 
 def _read_range(ch, start: int, count: int) -> np.ndarray:
@@ -918,7 +1065,7 @@ def _read_range(ch, start: int, count: int) -> np.ndarray:
     try:
         return np.asarray(ch.read_data(start, count))
     except Exception as exc:
-        raise TdmsLensError(f"Reading {ch.group_name}/{ch.name} at sample {start} failed: "
+        raise TdmsLensError(f"Reading {_label(ch.group_name)}/{_label(ch.name)} at sample {start} failed: "
                             f"{_reason(exc)}") from None
 
 
@@ -947,7 +1094,10 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
     with _open(src) as f:
         chosen = _select(f, group, channels)
         if not chosen:
-            raise TdmsLensError(f"Group {group!r} has no channels")
+            raise TdmsLensError(f"Group {_label(group)!r} has no channels")
+        if len(chosen) > MAX_EXPORT_CHANNELS:
+            raise TdmsLensError(f"{len(chosen)} channels selected; export at most {MAX_EXPORT_CHANNELS} "
+                                "channels at a time")
         lengths = [len(c) for c in chosen]
         s, e = _window(max(lengths), start, stop)
         timings = [Timing(dict(c.properties)) for c in chosen]
@@ -955,7 +1105,8 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
             t.increment is not None and t.increment == timings[0].increment and t.offset == timings[0].offset
             for t in timings) else None
         rows_wanted = len(range(s, e, step))
-        rows = min(rows_wanted, max_rows)
+        cell_rows = max(1, MAX_EXPORT_CELLS // len(chosen))
+        rows = min(rows_wanted, max_rows, cell_rows)
         tmp = _new_temp(dest)
         written = 0
         stopped = None
@@ -963,7 +1114,7 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
             with open(tmp, "w", newline="", encoding="utf-8") as fh:
                 w = csv.writer(fh, delimiter=delim)
                 header = ["index"] + (["time_s"] if shared else [])
-                header += [c.name for c in chosen]
+                header += [_safe_text(c.name) for c in chosen]
                 w.writerow(header)
                 block_rows = max(1, READ_BLOCK // (step * len(chosen)))  # samples held per block
                 row0 = 0
@@ -991,12 +1142,15 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
                         w.writerow(row)
                     written += nrows
                     row0 += nrows
-            if os.path.exists(dest):
-                try:
-                    os.chmod(tmp, stat.S_IMODE(os.stat(dest).st_mode))
-                except OSError:
-                    pass
-            os.replace(tmp, dest)
+            if overwrite:
+                if os.path.exists(dest):
+                    try:
+                        os.chmod(tmp, stat.S_IMODE(os.stat(dest).st_mode))
+                    except OSError:
+                        pass
+                os.replace(tmp, dest)
+            else:
+                _move_new(tmp, dest)
         except OSError as exc:
             raise TdmsLensError(f"Could not write {dest}: {exc.strerror or exc}"
                                 + (" (is it open in another program?)" if os.name == "nt"
@@ -1006,13 +1160,34 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
                 os.remove(tmp)
     result: Dict[str, Any] = {
         "path": src, "out": dest, "rows": written, "columns": len(chosen) + 1 + (1 if shared else 0),
-        "channels": [c.name for c in chosen], "window": {"start": s, "stop": e, "step": step},
+        "channels": [_label(c.name) for c in chosen], "window": {"start": s, "stop": e, "step": step},
         "bytes": os.path.getsize(dest),
     }
     if rows_wanted > written:
-        result["truncated"] = {"rows_in_window": rows_wanted,
-                               "reason": stopped or f"max_rows is {max_rows}"}
+        reason = stopped or (f"max_rows is {max_rows}" if rows == max_rows else
+                             f"an export writes at most {MAX_EXPORT_CELLS:,} cells; export fewer channels")
+        result["truncated"] = {"rows_in_window": rows_wanted, "reason": reason}
     return finite(result)
+
+
+def _move_new(tmp: str, dest: str) -> None:
+    """Move the finished export to ``dest`` only if nothing has been created there meanwhile."""
+    exists = TdmsLensError(f"{_text(dest)} was created while exporting; it was left as it is. "
+                           "Pass overwrite=true to replace it.")
+    if os.name == "nt":
+        try:
+            os.rename(tmp, dest)  # Windows: fails if dest exists
+        except FileExistsError:
+            raise exists from None
+        return
+    try:
+        os.link(tmp, dest)  # POSIX: fails if dest exists; the finally block removes tmp
+    except FileExistsError:
+        raise exists from None
+    except OSError:  # no hard links on this file system: the check below leaves a short window
+        if os.path.lexists(dest):
+            raise exists from None
+        os.rename(tmp, dest)
 
 
 def _new_temp(dest: str) -> str:
@@ -1043,5 +1218,15 @@ def _cell(v: Any) -> str:
     if isinstance(v, (np.bool_, bool)):
         return "true" if v else "false"
     if isinstance(v, bytes):
-        return v.decode("utf-8", "replace")
+        return _safe_text(v.decode("utf-8", "replace"))
+    if isinstance(v, (str, np.str_)):
+        return _safe_text(str(v))
     return str(v)
+
+
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_text(value: str) -> str:
+    """Text a spreadsheet will not run as a formula: a leading = + - @ tab or CR gets a quote."""
+    return "'" + value if value.startswith(_FORMULA_START) else value

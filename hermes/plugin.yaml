@@ -1,5 +1,5 @@
 name: tdmslens
-version: 0.1.1
+version: 0.1.2
 author: rodricksz4h5
 description: >-
   Inspect NI TDMS measurement files (LabVIEW, DAQmx, VeriStand, FlexLogger) on the local
@@ -9,15 +9,16 @@ description: >-
   excursions, gaps in timestamp channels); tdms_read returns a channel's samples reduced to
   a bounded number of points so spikes stay visible; tdms_export writes channels to a new
   CSV file. Disclosure: reads only the TDMS files you name (and their .tdms_index), each
-  checked against Hermes' read denylist; tdms_export writes only the .csv/.tsv/.txt file you
+  checked against Hermes' read denylist; tdms_export writes only the .csv/.tsv file you
   name, checked against Hermes' write denylist, never replaces a file unless asked and
-  never the TDMS file itself. Results are size-capped. Installs tdmslens and npTDMS
+  never the TDMS file itself. On Windows, network (\\server) paths are refused unless the
+  server is listed in TDMSLENS_UNC_HOSTS. Results are size-capped. Installs tdmslens and npTDMS
   (LGPL-3.0) with numpy from PyPI. No network, no credentials, no background work, no
   self-update.
 requires_hermes: ">=0.22.0"
 license: MIT
 python_dependencies:
-  - "tdmslens>=0.1.1,<0.2"
+  - "tdmslens>=0.1.2,<0.2"
 provides_tools:
   - tdms_info
   - tdms_stats

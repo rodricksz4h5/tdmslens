@@ -7,6 +7,7 @@ the same tools and the same answers in either. ``call`` returns a dict; it raise
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from typing import Any, Callable, Dict, List, Optional
@@ -83,7 +84,7 @@ READ = {
             "channel": {"type": "string"},
             "start": dict(_INDEX, description="First sample index (default 0); negative counts from the end."),
             "stop": dict(_INDEX, description="Index after the last sample (default: the end)."),
-            "max_points": {"type": "integer", "minimum": 2, "maximum": core.MAX_POINTS,
+            "max_points": {"type": "integer", "minimum": core.MIN_POINTS, "maximum": core.MAX_POINTS,
                            "description": f"Most values to return (default {core.DEFAULT_POINTS})."},
             "mode": {"type": "string", "enum": ["minmax", "decimate"],
                      "description": "How to reduce a long window (default minmax)."},
@@ -105,7 +106,7 @@ EXPORT = {
         "type": "object",
         "properties": {
             "path": {"type": "string", "description": "Path to a .tdms file."},
-            "out": {"type": "string", "description": "CSV file to write (.csv, .tsv or .txt)."},
+            "out": {"type": "string", "description": "CSV file to write (.csv or .tsv)."},
             "group": {"type": "string"},
             "channels": {"type": "array", "items": {"type": "string"},
                          "description": "Channels of that group (default: all of them)."},
@@ -179,23 +180,42 @@ def _bool(args: Dict[str, Any], key: str) -> bool:
 
 def call(name: str, args: Dict[str, Any], check_read: Optional[PathCheck] = None,
          check_write: Optional[PathCheck] = None) -> Dict[str, Any]:
-    """Run tool ``name``. ``check_read``/``check_write`` may refuse a path by raising."""
+    """Run tool ``name``. ``check_read``/``check_write`` may refuse a path by raising.
+
+    The checks run before the file is looked at, so a refused path is not even stat-ed.
+    """
+    result = _call(name, args, check_read, check_write)
+    size = len(json.dumps(result, allow_nan=False))
+    if size > core.MAX_RESULT_CHARS:
+        raise TdmsLensError(f"The result is {size:,} characters, over the {core.MAX_RESULT_CHARS:,} limit; "
+                            "ask for fewer channels, a smaller page or fewer points")
+    return result
+
+
+def _call(name: str, args: Dict[str, Any], check_read: Optional[PathCheck],
+          check_write: Optional[PathCheck]) -> Dict[str, Any]:
     if not isinstance(args, dict):
         raise TdmsLensError("Arguments must be an object")
     schema = {s["name"]: s for s in SCHEMAS}.get(name)
     if schema is None:
-        raise TdmsLensError(f"Unknown tool {name!r}")
+        raise TdmsLensError(f"Unknown tool {core._label(name)!r}")
     _unknown(args, schema)
-    path = core.admit_input(args["path"])
+    path = core.clean_path(args["path"])
     if check_read:
         check_read(path)
         if os.path.exists(path + "_index"):  # npTDMS reads the index file when it is there
             check_read(path + "_index")
+    path = core.admit_input(path)
+    channels = _strs(args, "channels")
+    if channels is not None:
+        limit = core.MAX_STATS_CHANNELS if name == "tdms_stats" else core.MAX_EXPORT_CHANNELS
+        if len(set(channels)) > limit:
+            raise TdmsLensError(f"{len(set(channels))} channels named; at most {limit} per call")
     if name == "tdms_info":
         return core.info(path, group=_str(args, "group"), offset=_int(args, "offset", 0),
                          limit=_int(args, "limit", core.DEFAULT_PAGE))
     if name == "tdms_stats":
-        return core.stats(path, group=_str(args, "group"), channels=_strs(args, "channels"),
+        return core.stats(path, group=_str(args, "group"), channels=channels,
                           start=_int(args, "start"), stop=_int(args, "stop"),
                           low=_num(args, "low"), high=_num(args, "high"))
     if name == "tdms_read":
@@ -203,9 +223,10 @@ def call(name: str, args: Dict[str, Any], check_read: Optional[PathCheck] = None
                          stop=_int(args, "stop"), max_points=_int(args, "max_points", core.DEFAULT_POINTS),
                          mode=_str(args, "mode") or "minmax")
     overwrite = _bool(args, "overwrite")
-    out = core.admit_output(args["out"], path, overwrite)
+    out = core.clean_path(args["out"], "out")
     if check_write:
         check_write(out)
-    return core.export_csv(path, out, _str(args, "group"), channels=_strs(args, "channels"),
+    out = core.admit_output(out, path, overwrite)
+    return core.export_csv(path, out, _str(args, "group"), channels=channels,
                            start=_int(args, "start"), stop=_int(args, "stop"), step=_int(args, "step", 1),
                            max_rows=_int(args, "max_rows", core.DEFAULT_EXPORT_ROWS), overwrite=overwrite)

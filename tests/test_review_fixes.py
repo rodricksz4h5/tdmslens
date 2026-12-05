@@ -49,10 +49,16 @@ def test_export_write_failure_is_a_clean_error(write_tdms, tmp_path, monkeypatch
 
     def locked(src, dst):
         raise PermissionError(13, "Access is denied")
-    monkeypatch.setattr(core.os, "replace", locked)
+    for move in ("replace", "rename", "link"):  # a new file is moved with rename (Windows) or link
+        monkeypatch.setattr(core.os, move, locked)
     with pytest.raises(TdmsLensError, match="Could not write .*o.csv: Access is denied"):
         core.export_csv(path, str(tmp_path / "o.csv"), "G")
     assert sorted(os.listdir(tmp_path)) == ["t.tdms"]
+    (tmp_path / "o.csv").write_text("old")
+    with pytest.raises(TdmsLensError, match="Could not write .*o.csv: Access is denied"):
+        core.export_csv(path, str(tmp_path / "o.csv"), "G", overwrite=True)
+    assert sorted(os.listdir(tmp_path)) == ["o.csv", "t.tdms"]
+    assert (tmp_path / "o.csv").read_text() == "old"
 
 
 def test_huge_wf_increment_does_not_crash(write_tdms):

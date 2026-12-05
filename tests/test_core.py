@@ -75,7 +75,7 @@ def test_info_reports_truncated_final_segment(write_tdms):
 def test_not_a_tdms_file(tmp_path):
     p = tmp_path / "x.tdms"
     p.write_bytes(b"hello, this is not TDMS at all" * 10)
-    with pytest.raises(TdmsLensError, match="not a readable TDMS file"):
+    with pytest.raises(TdmsLensError, match="is not a TDMS file"):
         core.info(str(p))
 
 

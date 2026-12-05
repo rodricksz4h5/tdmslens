@@ -7,7 +7,7 @@ import json
 import sys
 from typing import List, Optional
 
-from . import __version__, tools
+from . import __version__, core, tools
 from .core import TdmsLensError
 
 
@@ -53,11 +53,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     a = p.parse_args(argv)
     args = {k: v for k, v in vars(a).items() if k != "cmd" and v is not None}
+    before = core.allow_all_unc
+    core.allow_all_unc = True  # a person typed these paths; the network-path rule guards agent calls
     try:
         result = tools.call(f"tdms_{a.cmd}", args)
     except TdmsLensError as exc:
         print(f"tdmslens: {exc}", file=sys.stderr)
         return 2
+    finally:
+        core.allow_all_unc = before
     json.dump(result, sys.stdout, indent=2, allow_nan=False)
     sys.stdout.write("\n")
     return 0

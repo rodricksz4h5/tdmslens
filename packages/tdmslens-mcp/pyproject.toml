@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tdmslens-mcp"
-version = "0.1.1"
+version = "0.1.2"
 description = "MCP server for NI TDMS measurement files: run it with uvx tdmslens-mcp"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,7 +16,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
 ]
-dependencies = ["tdmslens[mcp]==0.1.1"]
+dependencies = ["tdmslens[mcp]==0.1.2"]
 
 [project.urls]
 Homepage = "https://github.com/rodricksz4h5/tdmslens"

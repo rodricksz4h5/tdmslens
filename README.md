@@ -32,7 +32,7 @@ $ tdmslens stats run42.tdms --group Rig --channel Strain --low -0.01 --high 0.01
 | `tdms_info` | File, group and channel properties; each channel's data type, length and unit; for waveform channels the sample rate, start time and duration. Reads no samples. Paged. |
 | `tdms_stats` | Over every sample in a window. **Numeric:** count, NaN and infinity counts, min and max with the index and time where they occur, mean, population standard deviation, RMS, and the longest run of one repeated value (stuck or saturated sensor). With `low`/`high`: samples outside the range, the first and worst ones, and the excursions. **Timestamp:** order, backwards steps, nominal interval and gaps. **Boolean and string:** counts. |
 | `tdms_read` | Samples of one channel, at most `max_points` (default 500, up to 5000). Longer windows are reduced to the min and max of each bucket, plus a `null` where the bucket has NaN, so spikes and dropouts survive (`minmax`), or to every k-th sample (`decimate`). |
-| `tdms_export` | Channels of one group to a new `.csv`, `.tsv` or `.txt` file, with an index column and a `time_s` column when the channels share timing. |
+| `tdms_export` | Channels of one group to a new `.csv` or `.tsv` file, with an index column and a `time_s` column when the channels share timing. |
 
 Sample indices count from 0 within a channel. For waveform channels (`wf_increment`) every
 index comes with `time_s` from the waveform start, and with an absolute UTC `time` when the
@@ -101,17 +101,35 @@ tdmslens.export_csv("run42.tdms", "run42.csv", "Rig", step=10)
 ## Limits
 
 Every result is size-capped: 100 channels per info page (up to 500), 60 properties per
-object, 300 characters per string, 5000 points per read, 20 listed gaps or excursions per
-channel, 200 channels per stats call. `tdms_stats` stops after 120 seconds and says which
-channel and index it reached; `tdms_export` stops at `max_rows` (default 1,000,000) or after
-600 seconds and says so. An export is written to a temporary file in the destination folder
-and moved into place when complete; it never replaces a file unless `overwrite` is true, and
-never the TDMS file it reads. NaN and infinite values appear as `null` in JSON (counted under
+object, 300 characters per string or name, 5000 points per read, 20 listed gaps or
+excursions per channel, 200 channels per stats or export call, and 2,000,000 characters per
+result. `tdms_stats` and `tdms_read` stop after 120 seconds and say where they stopped;
+`tdms_export` stops at `max_rows` (default 1,000,000), at 200 million cells or after 600
+seconds and says so. An export is written to a temporary file in the destination folder and
+moved into place when complete; it never replaces a file unless `overwrite` is true (not even
+one created while the export ran), and never the TDMS file it reads. Text cells and channel
+names that start with `=`, `+`, `-`, `@`, a tab or a carriage return get a leading `'`, so a
+spreadsheet shows them as text instead of running them as formulas. NaN and infinite values appear as `null` in JSON (counted under
 `nan` and `inf`). In a reduced `tdms_read`, a bucket containing NaN keeps a `null` at its
 first NaN, so dropouts stay visible. Empty-string properties are left out of `tdms_info`,
 and one `tdms_info` result returns at most about 200,000 characters of property text; past
 that, properties are counted, not shown. Exported files are created with the user's normal
 file permissions.
+
+## Network paths (Windows)
+
+Opening a path on a network server (`\\server\share\...`) makes Windows sign in to that
+server with your credentials, so a path that came from a prompt could hand them to a
+stranger. The MCP server, the Hermes plugin and the Python API therefore refuse network
+paths unless the server is listed in `TDMSLENS_UNC_HOSTS`:
+
+```console
+TDMSLENS_UNC_HOSTS=labserver1,nas2
+```
+
+Set it in the environment the server runs in (for an MCP client, in its `env` setting).
+Mapped drive letters such as `Z:\TestData` are ordinary paths and always work, and the
+`tdmslens` command line accepts any path you type.
 
 ## How it is tested
 

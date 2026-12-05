@@ -29,8 +29,8 @@ def _check_write(path: str) -> None:
     """Refuse a path Hermes' own write_file would refuse or would ask a human about."""
     try:
         from agent import file_safety
-    except Exception:
-        return
+    except ImportError:
+        return  # not running inside Hermes: no denylist to apply
     try:
         denied = file_safety.get_write_denied_error(path, verb="Export")
         if not denied and file_safety.is_write_approval_required(path):
