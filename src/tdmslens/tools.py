@@ -127,9 +127,11 @@ READ_ONLY = {"tdms_info", "tdms_stats", "tdms_read"}
 
 # --- Argument checking -------------------------------------------------------------
 def _unknown(args: Dict[str, Any], schema: Dict[str, Any]) -> None:
-    extra = sorted(set(args) - set(schema["parameters"]["properties"]))
+    extra = sorted(set(args) - set(schema["parameters"]["properties"]), key=str)
     if extra:
-        raise TdmsLensError(f"Unknown argument(s) for {schema['name']}: {', '.join(extra)}")
+        shown = ", ".join(core._label(k) for k in extra[:10])
+        more = f" and {len(extra) - 10} more" if len(extra) > 10 else ""
+        raise TdmsLensError(f"Unknown argument(s) for {schema['name']}: {shown}{more}")
     missing = [k for k in schema["parameters"]["required"] if args.get(k) is None]
     if missing:
         raise TdmsLensError(f"{schema['name']} needs: {', '.join(missing)}")
@@ -182,7 +184,7 @@ def call(name: str, args: Dict[str, Any], check_read: Optional[PathCheck] = None
          check_write: Optional[PathCheck] = None) -> Dict[str, Any]:
     """Run tool ``name``. ``check_read``/``check_write`` may refuse a path by raising.
 
-    The checks run before the file is looked at, so a refused path is not even stat-ed.
+    The checks run on the absolute path before tdmslens touches the file or follows a link.
     """
     result = _call(name, args, check_read, check_write)
     size = len(json.dumps(result, allow_nan=False))

@@ -49,6 +49,8 @@ NOMINAL_SAMPLE = 10_000        # intervals used to estimate the nominal interval
 EXPORT_SUFFIXES = (".csv", ".tsv")
 UNC_HOSTS_ENV = "TDMSLENS_UNC_HOSTS"  # servers whose network paths may be opened, comma-separated
 TDMS_LEAD_IN = b"TDSm"         # every TDMS file starts with this
+MAX_PATH_CHARS = 32_767        # the longest path Windows accepts
+MAX_LINK_DEPTH = 40            # links followed while checking a path
 
 
 class TdmsLensError(ValueError):
@@ -97,12 +99,13 @@ def _unc_refusal(path: str) -> Optional[str]:
 def admit_input(raw: Any, name: str = "path") -> str:
     """Return the absolute path of an existing regular file, or raise TdmsLensError."""
     path = _clean_path(raw, name)
+    _check_links(path)
     try:
         st = os.stat(path)
     except FileNotFoundError:
         raise TdmsLensError(f"File not found: {_text(path)}") from None
-    except OSError as exc:
-        raise TdmsLensError(f"Cannot access {_text(path)}: {exc.strerror or exc}") from None
+    except (OSError, ValueError) as exc:
+        raise TdmsLensError(f"Cannot access {_text(path)}: {_os_reason(exc)}") from None
     if not stat.S_ISREG(st.st_mode):
         raise TdmsLensError(f"{name}: {_text(path)} is not a regular file")
     return path
@@ -113,6 +116,7 @@ def admit_output(raw: Any, source: str, overwrite: bool, name: str = "out") -> s
     path = _clean_path(raw, name)
     if not path.lower().endswith(EXPORT_SUFFIXES):
         raise TdmsLensError(f"{name} must end in {' or '.join(EXPORT_SUFFIXES)}: {_text(path)}")
+    _check_links(path)
     parent = os.path.dirname(path)
     if not os.path.isdir(parent):
         raise TdmsLensError(f"Directory not found: {_text(parent)}")
@@ -127,8 +131,11 @@ def admit_output(raw: Any, source: str, overwrite: bool, name: str = "out") -> s
 
 
 def _clean_path(raw: Any, name: str) -> str:
+    """The absolute form of ``raw`` after the rules that need no disk access."""
     if not isinstance(raw, str) or not raw.strip():
         raise TdmsLensError(f"'{name}' must be a non-empty string")
+    if len(raw) > MAX_PATH_CHARS:
+        raise TdmsLensError(f"'{name}' is {len(raw):,} characters long; paths are at most {MAX_PATH_CHARS:,}")
     path = os.path.expanduser(raw.strip())
     if "\x00" in path:
         raise TdmsLensError(f"'{name}' contains a NUL character")
@@ -138,21 +145,74 @@ def _clean_path(raw: Any, name: str) -> str:
     refusal = _unc_refusal(path)
     if refusal:
         raise TdmsLensError(refusal)
-    candidates = [path]
-    try:
-        candidates.append(os.path.realpath(path))
-    except (OSError, ValueError):
-        pass
-    if any(c == r or c.startswith(r + "/") for c in candidates for r in _REFUSED_ROOTS):
+    if _under_refused_root(path):
         raise TdmsLensError(f"Refusing {_text(path)}: device and process paths are not files")
-    refusal = next((r for r in map(_unc_refusal, candidates[1:]) if r), None)
-    if refusal:  # a link that leads to a network share
-        raise TdmsLensError(refusal)
     return path
 
 
+def _under_refused_root(path: str) -> bool:
+    return any(path == r or path.startswith(r + "/") for r in _REFUSED_ROOTS)
+
+
+def _check_links(path: str) -> None:
+    """Refuse a path that leads through a link to a network share or to a device or process path.
+
+    On Windows, links are read with lstat and readlink, which do not follow them, so a
+    link to a network share is refused without Windows connecting to it.
+    """
+    if os.name == "nt":
+        _check_links_nt(path, 0)
+        return
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError):
+        return
+    if _under_refused_root(real):
+        raise TdmsLensError(f"Refusing {_text(path)}: it leads to a device or process path")
+
+
+_VERBATIM = re.compile(r"^(?:\\\\\?\\|\\\?\?\\)")  # \\?\ and \??\ prefixes of a link target
+
+
+def _check_links_nt(path: str, depth: int) -> None:
+    if depth > MAX_LINK_DEPTH:
+        raise TdmsLensError(f"Refusing {_text(path)}: too many links")
+    drive, rest = os.path.splitdrive(path)
+    parts = [p for p in re.split(r"[\\/]+", rest) if p]
+    current = drive + "\\"
+    for i, part in enumerate(parts):
+        current = os.path.join(current, part)
+        try:
+            st = os.lstat(current)
+        except (OSError, ValueError):
+            return  # missing: nothing further to follow
+        if not getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            continue
+        try:
+            target = os.readlink(current)
+        except (OSError, ValueError):
+            continue  # a reparse point that is not a link (a cloud placeholder, for example)
+        target = _VERBATIM.sub("", target)
+        if target[:4].upper() == "UNC\\":
+            target = "\\\\" + target[4:]
+        elif target[:7].lower() == "volume{":
+            return  # a mounted local volume
+        if not os.path.isabs(target):
+            target = os.path.join(os.path.dirname(current), target)
+        target = os.path.abspath(target)
+        refusal = _unc_refusal(target)
+        if refusal:
+            raise TdmsLensError(f"{_text(path)} leads to a network share. {refusal}")
+        _check_links_nt(os.path.join(target, *parts[i + 1:]), depth + 1)
+        return
+
+
+def _os_reason(exc: BaseException) -> str:
+    return _text(getattr(exc, "strerror", None) or str(exc) or type(exc).__name__)
+
+
 def clean_path(raw: Any, name: str = "path") -> str:
-    """The absolute path for ``raw`` after the path rules, without opening or stat-ing it."""
+    """The absolute path for ``raw`` after the rules that need no disk access; nothing is touched."""
     return _clean_path(raw, name)
 
 
@@ -361,8 +421,8 @@ def _check_lead_in(path: str) -> None:
     try:
         with open(path, "rb") as fh:
             head = fh.read(len(TDMS_LEAD_IN))
-    except OSError as exc:
-        raise TdmsLensError(f"Cannot read {_text(path)}: {exc.strerror or exc}") from None
+    except (OSError, ValueError) as exc:
+        raise TdmsLensError(f"Cannot read {_text(path)}: {_os_reason(exc)}") from None
     if head and head != TDMS_LEAD_IN:
         raise TdmsLensError(f"{_text(path)} is not a TDMS file (it does not start with the TDMS header)")
 
@@ -383,7 +443,7 @@ def _open(path: str) -> TdmsFile:
         raise TdmsLensError(f"{_text(path)} is not a readable TDMS file: {_reason(exc)}") from None
 
 
-_BYTES_LITERAL = re.compile(r"""b(?:'[^'\n]*'|"[^"\n]*")""")
+_BYTES_LITERAL = re.compile(r"""b(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")""")
 
 
 def _reason(exc: BaseException) -> str:
@@ -1151,8 +1211,10 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
                 os.replace(tmp, dest)
             else:
                 _move_new(tmp, dest)
-        except OSError as exc:
-            raise TdmsLensError(f"Could not write {dest}: {exc.strerror or exc}"
+        except TdmsLensError:
+            raise
+        except (OSError, ValueError) as exc:  # ValueError: a name Windows will not accept
+            raise TdmsLensError(f"Could not write {_text(dest)}: {_os_reason(exc)}"
                                 + (" (is it open in another program?)" if os.name == "nt"
                                    and isinstance(exc, PermissionError) else "")) from None
         finally:
@@ -1200,9 +1262,9 @@ def _new_temp(dest: str) -> str:
             return tmp
         except FileExistsError:
             continue
-        except OSError as exc:
-            raise TdmsLensError(f"Could not write in {folder}: {exc.strerror or exc}") from None
-    raise TdmsLensError(f"Could not create a temporary file in {folder}")
+        except (OSError, ValueError) as exc:
+            raise TdmsLensError(f"Could not write in {_text(folder)}: {_os_reason(exc)}") from None
+    raise TdmsLensError(f"Could not create a temporary file in {_text(folder)}")
 
 
 def _cell(v: Any) -> str:
@@ -1227,6 +1289,16 @@ def _cell(v: Any) -> str:
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 
+# A formula character right after a separator: a spreadsheet that splits on ; or tab (many
+# locales) would start a cell there.
+_SEPARATED_FORMULA = re.compile(r"""([,;\t]\s*"?)([=+\-@])""")
+
+
 def _safe_text(value: str) -> str:
-    """Text a spreadsheet will not run as a formula: a leading = + - @ tab or CR gets a quote."""
+    """Text a spreadsheet will not run as a formula.
+
+    A leading = + - @ tab or CR gets a quote, and so does one of = + - @ that follows a
+    comma, semicolon or tab inside the text.
+    """
+    value = _SEPARATED_FORMULA.sub(r"\1'\2", value)
     return "'" + value if value.startswith(_FORMULA_START) else value

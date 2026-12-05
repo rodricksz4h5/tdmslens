@@ -11,6 +11,11 @@ from tdmslens.tools import SCHEMAS, call
 __all__ = ["SCHEMAS", "handler"]
 
 
+def _short(text: str, limit: int = 2000) -> str:
+    """A message for the agent: Hermes' own messages repeat the path, which can be any length."""
+    return text if len(text) <= limit else text[:limit] + f"... ({len(text)} characters)"
+
+
 def _check_read(path: str) -> None:
     """Refuse a path on Hermes' read denylist. A denylist that cannot be consulted refuses."""
     try:
@@ -22,7 +27,7 @@ def _check_read(path: str) -> None:
     except Exception as exc:
         blocked = f"Refusing to read {path}: the read denylist check failed ({type(exc).__name__})"
     if blocked:
-        raise TdmsLensError(blocked)
+        raise TdmsLensError(_short(str(blocked)))
 
 
 def _check_write(path: str) -> None:
@@ -38,7 +43,7 @@ def _check_write(path: str) -> None:
     except Exception as exc:
         denied = f"Export denied: the write denylist check failed ({type(exc).__name__})"
     if denied:
-        raise TdmsLensError(denied)
+        raise TdmsLensError(_short(str(denied)))
 
 
 def handler(name: str) -> Callable[..., str]:
@@ -49,6 +54,6 @@ def handler(name: str) -> Callable[..., str]:
         except TdmsLensError as exc:
             return json.dumps({"ok": False, "error": str(exc)})
         except Exception as exc:  # the tool contract is a JSON string, never a raise
-            return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+            return json.dumps({"ok": False, "error": _short(f"{type(exc).__name__}: {exc}")})
     run.__name__ = name
     return run

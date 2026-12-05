@@ -121,7 +121,9 @@ file permissions.
 Opening a path on a network server (`\\server\share\...`) makes Windows sign in to that
 server with your credentials, so a path that came from a prompt could hand them to a
 stranger. The MCP server, the Hermes plugin and the Python API therefore refuse network
-paths unless the server is listed in `TDMSLENS_UNC_HOSTS`:
+paths unless the server is listed in `TDMSLENS_UNC_HOSTS`. The same applies to a local
+symbolic link or junction that leads to a share; links are read without being followed, so
+Windows does not connect while the path is checked. To allow your servers:
 
 ```console
 TDMSLENS_UNC_HOSTS=labserver1,nas2
