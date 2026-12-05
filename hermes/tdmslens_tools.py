@@ -14,11 +14,11 @@ __all__ = ["SCHEMAS", "handler"]
 def _check_read(path: str) -> None:
     """Refuse a path on Hermes' read denylist. A denylist that cannot be consulted refuses."""
     try:
-        from agent.file_safety import get_read_block_error
-    except Exception:
+        from agent import file_safety
+    except ImportError:
         return  # not running inside Hermes: no denylist to apply
     try:
-        blocked = get_read_block_error(path)
+        blocked = file_safety.get_read_block_error(path)
     except Exception as exc:
         blocked = f"Refusing to read {path}: the read denylist check failed ({type(exc).__name__})"
     if blocked:

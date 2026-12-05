@@ -31,7 +31,7 @@ $ tdmslens stats run42.tdms --group Rig --channel Strain --low -0.01 --high 0.01
 |---|---|
 | `tdms_info` | File, group and channel properties; each channel's data type, length and unit; for waveform channels the sample rate, start time and duration. Reads no samples. Paged. |
 | `tdms_stats` | Over every sample in a window. **Numeric:** count, NaN and infinity counts, min and max with the index and time where they occur, mean, population standard deviation, RMS, and the longest run of one repeated value (stuck or saturated sensor). With `low`/`high`: samples outside the range, the first and worst ones, and the excursions. **Timestamp:** order, backwards steps, nominal interval and gaps. **Boolean and string:** counts. |
-| `tdms_read` | Samples of one channel, at most `max_points` (default 500, up to 5000). Longer windows are reduced to the min and max of each bucket so spikes and dropouts survive (`minmax`), or to every k-th sample (`decimate`). |
+| `tdms_read` | Samples of one channel, at most `max_points` (default 500, up to 5000). Longer windows are reduced to the min and max of each bucket, plus a `null` where the bucket has NaN, so spikes and dropouts survive (`minmax`), or to every k-th sample (`decimate`). |
 | `tdms_export` | Channels of one group to a new `.csv`, `.tsv` or `.txt` file, with an index column and a `time_s` column when the channels share timing. |
 
 Sample indices count from 0 within a channel. For waveform channels (`wf_increment`) every
@@ -98,7 +98,11 @@ channel and index it reached; `tdms_export` stops at `max_rows` (default 1,000,0
 600 seconds and says so. An export is written to a temporary file in the destination folder
 and moved into place when complete; it never replaces a file unless `overwrite` is true, and
 never the TDMS file it reads. NaN and infinite values appear as `null` in JSON (counted under
-`nan` and `inf`). Empty-string properties are left out of `tdms_info`.
+`nan` and `inf`). In a reduced `tdms_read`, a bucket containing NaN keeps a `null` at its
+first NaN, so dropouts stay visible. Empty-string properties are left out of `tdms_info`,
+and one `tdms_info` result returns at most about 200,000 characters of property text; past
+that, properties are counted, not shown. Exported files are created with the user's normal
+file permissions.
 
 ## How it is tested
 

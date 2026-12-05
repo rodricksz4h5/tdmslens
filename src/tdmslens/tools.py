@@ -147,7 +147,7 @@ def _num(args: Dict[str, Any], key: str) -> Optional[float]:
     v = args.get(key)
     if v is None:
         return None
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+    if not core._finite_number(v):
         raise TdmsLensError(f"'{key}' must be a finite number")
     return float(v)
 

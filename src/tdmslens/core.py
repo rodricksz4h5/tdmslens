@@ -13,11 +13,11 @@ channel (one with ``wf_increment``) a time is reported next to each index:
 from __future__ import annotations
 
 import csv
+import json
 import math
 import os
 import re
 import stat
-import tempfile
 import time
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
@@ -29,6 +29,7 @@ MAX_PAGE = 500                 # channels listed by one info call
 DEFAULT_PAGE = 100
 MAX_PROPERTIES = 60            # properties shown per object
 MAX_TEXT = 300                 # characters shown per property or string value
+INFO_PROPERTY_CHARS = 200_000  # property text one info call returns; the rest is counted, not shown
 MAX_POINTS = 5000              # values returned by one read
 DEFAULT_POINTS = 500
 MAX_STATS_CHANNELS = 200
@@ -45,6 +46,15 @@ EXPORT_SUFFIXES = (".csv", ".tsv", ".txt")
 
 class TdmsLensError(ValueError):
     """A request that cannot be served; the message is meant for the caller."""
+
+
+def _finite_number(v: Any) -> bool:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except OverflowError:
+        return False
 
 
 # --- Paths -------------------------------------------------------------------------
@@ -133,6 +143,9 @@ def jsonable(value: Any) -> Any:
         return bool(value)
     if isinstance(value, (np.integer, int)):
         return int(value)
+    if isinstance(value, (np.float16, np.float32)):
+        f = float(str(value))  # the shortest decimal for that precision: 0.1, not 0.10000000149
+        return f if math.isfinite(f) else None
     if isinstance(value, (np.floating, float)):
         f = float(value)
         return f if math.isfinite(f) else None
@@ -241,7 +254,10 @@ class Timing:
         rel = self.offset + index * self.increment
         out: Dict[str, Any] = {"time_s": _tidy(rel)}
         if self.start is not None:
-            out["time"] = _iso(self.start + np.timedelta64(int(round(rel * 1e6)), "us"))
+            try:
+                out["time"] = _iso(self.start + np.timedelta64(int(round(rel * 1e6)), "us"))
+            except (OverflowError, ValueError):
+                out["time"] = None  # outside the datetime range
         return out
 
     def describe(self, length: int) -> Optional[Dict[str, Any]]:
@@ -382,22 +398,40 @@ def info(path: str, group: Optional[str] = None, offset: int = 0, limit: int = D
         "properties": _properties(dict(f.properties)),
         "group_count": len(groups),
         "channel_count": total,
-        "groups": [{
-            "group": g.name,
-            "channel_count": len(g.channels()),
-            **({"properties": _properties(dict(g.properties))} if g.properties else {}),
-        } for g in groups[:MAX_PAGE]],
+        "groups": [{"group": g.name, "channel_count": len(g.channels()),
+                    **({"properties": _properties(dict(g.properties))} if g.properties else {})}
+                   for g in groups[:MAX_PAGE]],
         "channels": [_channel_summary(c) for c in page],
         "page": {"offset": offset, "limit": limit, "matched": len(selected),
                  "next_offset": offset + limit if offset + limit < len(selected) else None},
     }
     if len(groups) > MAX_PAGE:
         out["groups_not_listed"] = len(groups) - MAX_PAGE
+    _limit_properties(out)
     if status.incomplete_final_segment:
         out["incomplete_final_segment"] = True
         out["note"] = ("The last segment is shorter than its header says (the writer was interrupted); "
                        "channel lengths count only the samples present.")
     return finite(out)
+
+
+def _limit_properties(out: Dict[str, Any]) -> None:
+    """Keep the property text of one info result under INFO_PROPERTY_CHARS, file first."""
+    left = INFO_PROPERTY_CHARS
+    omitted = 0
+    for holder in [out] + out["groups"] + out["channels"]:
+        props = holder.get("properties")
+        if not props:
+            continue
+        size = len(json.dumps(props, default=str))
+        if size <= left:
+            left -= size
+        else:
+            omitted += 1
+            holder["properties"] = {"...": f"{len(props)} properties not shown; the result is at its size limit"}
+    if omitted:
+        out["properties_not_shown"] = {"objects": omitted,
+                                       "hint": "ask for one group, or a smaller page with offset/limit"}
 
 
 # --- stats -------------------------------------------------------------------------
@@ -438,7 +472,10 @@ class _Numeric:
         pos = np.flatnonzero(~(nan | inf))
         if pos.size:
             fx = x[pos]
-            imin, imax = int(pos[np.argmin(fx)]), int(pos[np.argmax(fx)])
+            if data.dtype.kind in "iu":  # float64 cannot tell integers above 2**53 apart
+                imin, imax = int(np.argmin(data)), int(np.argmax(data))
+            else:
+                imin, imax = int(pos[np.argmin(fx)]), int(pos[np.argmax(fx)])
             vmin, vmax = data[imin], data[imax]
             if self.min is None or vmin < self.min:
                 self.min, self.min_at = vmin, base + imin
@@ -729,8 +766,10 @@ def stats(path: str, group: Optional[str] = None, channels: Optional[Sequence[st
     """
     path = admit_input(path)
     for name, v in (("low", low), ("high", high)):
-        if v is not None and not (isinstance(v, (int, float)) and math.isfinite(v)):
+        if v is not None and not _finite_number(v):
             raise TdmsLensError(f"'{name}' must be a finite number")
+    low = None if low is None else float(low)
+    high = None if high is None else float(high)
     if low is not None and high is not None and low > high:
         raise TdmsLensError("'low' is greater than 'high'")
     deadline = time.monotonic() + max(float(seconds), 1.0)
@@ -842,7 +881,9 @@ def read(path: str, group: str, channel: str, start: Optional[int] = None, stop:
             if mode == "minmax":
                 out["note"] = f"{kind} data cannot be min/max reduced; decimated instead"
         else:
-            bucket = math.ceil(n / (max_points // 2))
+            # up to three points per bucket: its lowest, its highest and, if it has one, a NaN (null)
+            per = 2 if kind == "integer" else 3
+            bucket = math.ceil(n / (max_points // per))
             idx, vals = [], []
             pos = s
             block = max(bucket, (READ_BLOCK // bucket) * bucket)
@@ -851,18 +892,19 @@ def read(path: str, group: str, channel: str, start: Optional[int] = None, stop:
                 if data.size == 0:
                     break
                 for b0 in range(0, data.size, bucket):
-                    seg = data[b0:b0 + bucket].astype(np.float64)
-                    ok = ~np.isnan(seg)
-                    if not ok.any():
-                        idx.append(pos + b0)
-                        vals.append(None)
-                        continue
-                    w = np.where(ok, seg, np.inf)
-                    i_lo = int(np.argmin(w))
-                    i_hi = int(np.argmax(np.where(ok, seg, -np.inf)))
-                    for i in sorted({i_lo, i_hi}):
+                    raw = data[b0:b0 + bucket]
+                    if raw.dtype.kind in "iu":
+                        picks = {int(np.argmin(raw)), int(np.argmax(raw))}
+                    else:
+                        seg = raw.astype(np.float64)
+                        bad = np.isnan(seg)
+                        picks = {int(np.argmax(bad))} if bad.any() else set()
+                        if not bad.all():
+                            picks |= {int(np.argmin(np.where(bad, np.inf, seg))),
+                                      int(np.argmax(np.where(bad, -np.inf, seg)))}
+                    for i in sorted(picks):
                         idx.append(pos + b0 + i)
-                        vals.append(data[b0 + i])
+                        vals.append(raw[i])
                 pos += data.size
             out.update({"reduced": "minmax", "bucket": bucket, "indices": idx, "values": jsonable(vals)})
         if timing.increment is not None and out.get("indices"):
@@ -914,8 +956,7 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
             for t in timings) else None
         rows_wanted = len(range(s, e, step))
         rows = min(rows_wanted, max_rows)
-        fd, tmp = tempfile.mkstemp(prefix=".tdmslens-", suffix=".partial", dir=os.path.dirname(dest))
-        os.close(fd)
+        tmp = _new_temp(dest)
         written = 0
         stopped = None
         try:
@@ -924,7 +965,7 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
                 header = ["index"] + (["time_s"] if shared else [])
                 header += [c.name for c in chosen]
                 w.writerow(header)
-                block_rows = max(1, READ_BLOCK // step)
+                block_rows = max(1, READ_BLOCK // (step * len(chosen)))  # samples held per block
                 row0 = 0
                 while row0 < rows:
                     if time.monotonic() > deadline:
@@ -950,11 +991,16 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
                         w.writerow(row)
                     written += nrows
                     row0 += nrows
-            try:
-                os.chmod(tmp, stat.S_IMODE(os.stat(dest).st_mode) if os.path.exists(dest) else 0o644)
-            except OSError:
-                pass
+            if os.path.exists(dest):
+                try:
+                    os.chmod(tmp, stat.S_IMODE(os.stat(dest).st_mode))
+                except OSError:
+                    pass
             os.replace(tmp, dest)
+        except OSError as exc:
+            raise TdmsLensError(f"Could not write {dest}: {exc.strerror or exc}"
+                                + (" (is it open in another program?)" if os.name == "nt"
+                                   and isinstance(exc, PermissionError) else "")) from None
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)
@@ -969,7 +1015,24 @@ def export_csv(path: str, out: str, group: str, channels: Optional[Sequence[str]
     return finite(result)
 
 
+def _new_temp(dest: str) -> str:
+    """Create an empty file next to ``dest``; created like any new file, so the umask applies."""
+    folder = os.path.dirname(dest)
+    for _ in range(100):
+        tmp = os.path.join(folder, f".tdmslens-{os.urandom(6).hex()}.partial")
+        try:
+            os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+            return tmp
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            raise TdmsLensError(f"Could not write in {folder}: {exc.strerror or exc}") from None
+    raise TdmsLensError(f"Could not create a temporary file in {folder}")
+
+
 def _cell(v: Any) -> str:
+    if isinstance(v, (np.float16, np.float32)):
+        return str(v) if np.isfinite(v) else ("nan" if np.isnan(v) else ("inf" if v > 0 else "-inf"))
     if isinstance(v, (np.floating, float)):
         f = float(v)
         return repr(f) if math.isfinite(f) else ("nan" if math.isnan(f) else ("inf" if f > 0 else "-inf"))

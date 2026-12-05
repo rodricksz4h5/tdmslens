@@ -38,7 +38,8 @@ def build() -> "MCPServer":
     )
     ro = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True,
                          open_world_hint=False)
-    rw = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True,
+    # writes a file, and with overwrite=true replaces one
+    rw = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True,
                          open_world_hint=False)
 
     @server.tool(name="tdms_info", description=tools.INFO["description"], annotations=ro)
